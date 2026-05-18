@@ -569,6 +569,8 @@ struct BlueCursorView: View {
 
     /// Transitions to pointing mode — shows a speech bubble with a bouncy
     /// scale-in entrance and variable-speed character streaming.
+    /// If `companionManager.detectedElementShouldClick` is true, a real mouse
+    /// click is performed at the element's screen location after the bubble appears.
     private func startPointingAtElement() {
         buddyNavigationMode = .pointingAtTarget
 
@@ -581,13 +583,38 @@ struct BlueCursorView: View {
         navigationBubbleSize = .zero
         navigationBubbleScale = 0.5
 
-        // Use custom bubble text from the companion manager (e.g. onboarding demo)
-        // if available, otherwise fall back to a random pointer phrase
-        let pointerPhrase = companionManager.detectedElementBubbleText
-            ?? navigationPointerPhrases.randomElement()
-            ?? "right here!"
+        // Capture click intent and target location before the async streaming begins,
+        // so they're available in the completion closure even if state changes.
+        let shouldClick = companionManager.detectedElementShouldClick
+        let clickTarget = companionManager.detectedElementScreenLocation
+        let clickLabel = companionManager.detectedElementBubbleText
+
+        // Choose the speech bubble phrase:
+        // • "clicked!" when performing a real click
+        // • Custom bubble text from the companion manager (e.g. onboarding demo)
+        // • A random pointer phrase as fallback
+        let pointerPhrase: String
+        if shouldClick {
+            pointerPhrase = "clicked!"
+        } else {
+            pointerPhrase = companionManager.detectedElementBubbleText
+                ?? navigationPointerPhrases.randomElement()
+                ?? "right here!"
+        }
 
         streamNavigationBubbleCharacter(phrase: pointerPhrase, characterIndex: 0) {
+            // If this was a click request, fire the real mouse click now that the
+            // buddy has arrived and the bubble is visible. A short delay (0.15s)
+            // lets the bubble fully render before the click so the visual feedback
+            // and the actual click feel simultaneous to the user.
+            if shouldClick, let target = clickTarget {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    let success = ClickExecutor.performLeftClick(at: target)
+                    ClickyAnalytics.trackElementClicked(elementLabel: clickLabel, success: success)
+                    print("🖱️ ClickExecutor: click \(success ? \"succeeded\" : \"failed\") at \(target)")
+                }
+            }
+
             // All characters streamed — hold for 3 seconds, then fly back
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
                 guard self.buddyNavigationMode == .pointingAtTarget else { return }

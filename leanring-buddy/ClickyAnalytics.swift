@@ -103,6 +103,15 @@ enum ClickyAnalytics {
         ])
     }
 
+    /// Claude's response included a [CLICK:x,y:label] tag and the buddy
+    /// successfully performed a real mouse click on the detected UI element.
+    static func trackElementClicked(elementLabel: String?, success: Bool) {
+        PostHogSDK.shared.capture("element_clicked", properties: [
+            "element_label": elementLabel ?? "unknown",
+            "success": success
+        ])
+    }
+
     // MARK: - Errors
 
     /// An error occurred during the AI response pipeline.

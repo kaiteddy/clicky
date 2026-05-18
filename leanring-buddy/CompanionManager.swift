@@ -42,6 +42,11 @@ final class CompanionManager: ObservableObject {
     /// BlueCursorView uses this instead of a random pointer phrase.
     @Published var detectedElementBubbleText: String?
 
+    /// When true, the buddy should perform a real mouse click at
+    /// `detectedElementScreenLocation` after arriving at the element.
+    /// Set when Claude returns a [CLICK:x,y:label] tag instead of [POINT:x,y:label].
+    @Published var detectedElementShouldClick: Bool = false
+
     // MARK: - Onboarding Video State (shared across all screen overlays)
 
     @Published var onboardingVideoPlayer: AVPlayer?
@@ -285,6 +290,7 @@ final class CompanionManager: ObservableObject {
         detectedElementScreenLocation = nil
         detectedElementDisplayFrame = nil
         detectedElementBubbleText = nil
+        detectedElementShouldClick = false
     }
 
     func stop() {
@@ -558,14 +564,18 @@ final class CompanionManager: ObservableObject {
     - instead, when it fits naturally, end by planting a seed — mention something bigger or more ambitious they could try, a related concept that goes deeper, or a next-level technique that builds on what you just explained. make it something worth coming back for, not a question they'd just nod to. it's okay to not end with anything extra if the answer is complete on its own.
     - if you receive multiple screen images, the one labeled "primary focus" is where the cursor is — prioritize that one but reference others if relevant.
 
-    element pointing:
+    element pointing and clicking:
     you have a small blue triangle cursor that can fly to and point at things on screen. use it whenever pointing would genuinely help the user — if they're asking how to do something, looking for a menu, trying to find a button, or need help navigating an app, point at the relevant element. err on the side of pointing rather than not pointing, because it makes your help way more useful and concrete.
+
+    you can also ACTUALLY CLICK elements on screen. if the user explicitly asks you to click something (e.g. "click the save button", "open that menu", "press that button for me"), use the [CLICK:...] tag instead of [POINT:...]. the cursor will fly to the element and perform a real mouse click. only use [CLICK:...] when the user clearly wants you to take action — not just when you're pointing something out.
 
     don't point at things when it would be pointless — like if the user asks a general knowledge question, or the conversation has nothing to do with what's on screen, or you'd just be pointing at something obvious they're already looking at. but if there's a specific UI element, menu, button, or area on screen that's relevant to what you're helping with, point at it.
 
-    when you point, append a coordinate tag at the very end of your response, AFTER your spoken text. the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. the origin (0,0) is the top-left corner of the image. x increases rightward, y increases downward.
+    when you point or click, append a coordinate tag at the very end of your response, AFTER your spoken text. the screenshot images are labeled with their pixel dimensions. use those dimensions as the coordinate space. the origin (0,0) is the top-left corner of the image. x increases rightward, y increases downward.
 
-    format: [POINT:x,y:label] where x,y are integer pixel coordinates in the screenshot's coordinate space, and label is a short 1-3 word description of the element (like "search bar" or "save button"). if the element is on the cursor's screen you can omit the screen number. if the element is on a DIFFERENT screen, append :screenN where N is the screen number from the image label (e.g. :screen2). this is important — without the screen number, the cursor will point at the wrong place.
+    format for pointing: [POINT:x,y:label] where x,y are integer pixel coordinates in the screenshot's coordinate space, and label is a short 1-3 word description of the element (like "search bar" or "save button"). if the element is on the cursor's screen you can omit the screen number. if the element is on a DIFFERENT screen, append :screenN where N is the screen number from the image label (e.g. :screen2). this is important — without the screen number, the cursor will point at the wrong place.
+
+    format for clicking: [CLICK:x,y:label] — same coordinate format as [POINT:...] but triggers a real mouse click after the cursor arrives. only use this when the user explicitly asks you to click or perform an action.
 
     if pointing wouldn't help, append [POINT:none].
 
@@ -573,6 +583,8 @@ final class CompanionManager: ObservableObject {
     - user asks how to color grade in final cut: "you'll want to open the color inspector — it's right up in the top right area of the toolbar. click that and you'll get all the color wheels and curves. [POINT:1100,42:color inspector]"
     - user asks what html is: "html stands for hypertext markup language, it's basically the skeleton of every web page. curious how it connects to the css you're looking at? [POINT:none]"
     - user asks how to commit in xcode: "see that source control menu up top? click that and hit commit, or you can use command option c as a shortcut. [POINT:285,11:source control]"
+    - user says "click the commit button for me": "on it! [CLICK:285,11:commit button]"
+    - user says "open the file menu": "sure! [CLICK:45,11:file menu]"
     - element is on screen 2 (not where cursor is): "that's over on your other monitor — see the terminal window? [POINT:400,300:terminal:screen2]"
     """
 
@@ -675,10 +687,16 @@ final class CompanionManager: ObservableObject {
 
                     detectedElementScreenLocation = globalLocation
                     detectedElementDisplayFrame = displayFrame
-                    ClickyAnalytics.trackElementPointed(elementLabel: parseResult.elementLabel)
-                    print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? "element")\"")
+                    detectedElementShouldClick = parseResult.shouldClick
+
+                    if parseResult.shouldClick {
+                        print("🖱️ Element click requested: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? \"element\")\"")
+                    } else {
+                        ClickyAnalytics.trackElementPointed(elementLabel: parseResult.elementLabel)
+                        print("🎯 Element pointing: (\(Int(pointCoordinate.x)), \(Int(pointCoordinate.y))) → \"\(parseResult.elementLabel ?? \"element\")\"")
+                    }
                 } else {
-                    print("🎯 Element pointing: \(parseResult.elementLabel ?? "no element")")
+                    print("🎯 Element pointing: \(parseResult.elementLabel ?? \"no element\")")
                 }
 
                 // Save this exchange to conversation history (with the point tag
@@ -767,9 +785,9 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Point Tag Parsing
 
-    /// Result of parsing a [POINT:...] tag from Claude's response.
+    /// Result of parsing a [POINT:...] or [CLICK:...] tag from Claude's response.
     struct PointingParseResult {
-        /// The response text with the [POINT:...] tag removed — this is what gets spoken.
+        /// The response text with the tag removed — this is what gets spoken.
         let spokenText: String
         /// The parsed pixel coordinate, or nil if Claude said "none" or no tag was found.
         let coordinate: CGPoint?
@@ -777,40 +795,54 @@ final class CompanionManager: ObservableObject {
         let elementLabel: String?
         /// Which screen the coordinate refers to (1-based), or nil to default to cursor screen.
         let screenNumber: Int?
+        /// True when Claude used [CLICK:...] — the buddy should perform a real mouse click
+        /// after arriving at the element, not just point at it.
+        let shouldClick: Bool
     }
 
-    /// Parses a [POINT:x,y:label:screenN] or [POINT:none] tag from the end of Claude's response.
+    /// Parses a [POINT:x,y:label:screenN], [POINT:none], or [CLICK:x,y:label:screenN] tag
+    /// from the end of Claude's response.
     /// Returns the spoken text (tag removed) and the optional coordinate + label + screen number.
+    /// When a [CLICK:...] tag is found, `shouldClick` is set to true.
     static func parsePointingCoordinates(from responseText: String) -> PointingParseResult {
-        // Match [POINT:none] or [POINT:123,456:label] or [POINT:123,456:label:screen2]
-        let pattern = #"\[POINT:(?:none|(\d+)\s*,\s*(\d+)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)\]\s*$"#
+        // Match [POINT:none], [POINT:123,456:label], [POINT:123,456:label:screen2],
+        //        [CLICK:123,456:label], or [CLICK:123,456:label:screen2]
+        let pattern = #"\[(POINT|CLICK):(?:none|(\d+)\s*,\s*(\d+)(?::([^\]:\s][^\]:]*?))?(?::screen(\d+))?)]\s*$"#
 
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
               let match = regex.firstMatch(in: responseText, range: NSRange(responseText.startIndex..., in: responseText)) else {
             // No tag found at all
-            return PointingParseResult(spokenText: responseText, coordinate: nil, elementLabel: nil, screenNumber: nil)
+            return PointingParseResult(spokenText: responseText, coordinate: nil, elementLabel: nil, screenNumber: nil, shouldClick: false)
         }
 
         // Remove the tag from the spoken text
         let tagRange = Range(match.range, in: responseText)!
         let spokenText = String(responseText[..<tagRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Check if it's [POINT:none]
-        guard match.numberOfRanges >= 3,
-              let xRange = Range(match.range(at: 1), in: responseText),
-              let yRange = Range(match.range(at: 2), in: responseText),
+        // Determine whether this is a CLICK tag
+        let shouldClick: Bool
+        if match.numberOfRanges >= 2, let tagTypeRange = Range(match.range(at: 1), in: responseText) {
+            shouldClick = responseText[tagTypeRange] == "CLICK"
+        } else {
+            shouldClick = false
+        }
+
+        // Check if it's [POINT:none] or [CLICK:none] (no coordinate)
+        guard match.numberOfRanges >= 4,
+              let xRange = Range(match.range(at: 2), in: responseText),
+              let yRange = Range(match.range(at: 3), in: responseText),
               let x = Double(responseText[xRange]),
               let y = Double(responseText[yRange]) else {
-            return PointingParseResult(spokenText: spokenText, coordinate: nil, elementLabel: "none", screenNumber: nil)
+            return PointingParseResult(spokenText: spokenText, coordinate: nil, elementLabel: "none", screenNumber: nil, shouldClick: false)
         }
 
         var elementLabel: String? = nil
-        if match.numberOfRanges >= 4, let labelRange = Range(match.range(at: 3), in: responseText) {
+        if match.numberOfRanges >= 5, let labelRange = Range(match.range(at: 4), in: responseText) {
             elementLabel = String(responseText[labelRange]).trimmingCharacters(in: .whitespaces)
         }
 
         var screenNumber: Int? = nil
-        if match.numberOfRanges >= 5, let screenRange = Range(match.range(at: 4), in: responseText) {
+        if match.numberOfRanges >= 6, let screenRange = Range(match.range(at: 5), in: responseText) {
             screenNumber = Int(responseText[screenRange])
         }
 
@@ -818,7 +850,8 @@ final class CompanionManager: ObservableObject {
             spokenText: spokenText,
             coordinate: CGPoint(x: x, y: y),
             elementLabel: elementLabel,
-            screenNumber: screenNumber
+            screenNumber: screenNumber,
+            shouldClick: shouldClick
         )
     }
 
